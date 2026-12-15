@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>drivetrain</title>
+<style>
+  body { margin: 0; display: grid; place-items: center; background: #111; }
+  canvas { width: 90vw; height: 95vh; }
+</style>
+</head>
+<body>
+<!-- single canvas element; all rendering targets this bitmap buffer -->
+<canvas id="game"></canvas>
+<script>
+const canvas = document.getElementById("game");  // grab element once, no re-query
+const ctx = canvas.getContext("2d");              // 2D raster context, idempotent
+
+const CAR_W = 40, CAR_H = 60, STEP = 5;          // named constants, not magic numbers
+
+let carX, carY;                                   // mutable state, initialized in resize()
+
+function resize() {
+  canvas.width  = canvas.clientWidth;             // bitmap tracks CSS layout, 1:1 pixel
+  canvas.height = canvas.clientHeight;
+  carX = (canvas.width - CAR_W) / 2;              // re-center horizontally on resize
+  carY = canvas.height - 100;                     // anchor 100px from bottom edge
+}
+
+resize();                                         // call once before first frame
+window.addEventListener("resize", resize);        // re-sync bitmap on viewport change
+
+document.addEventListener("keydown", e => {       // discrete keypress, no held-key tracking
+  if (e.key === "ArrowLeft")  carX = Math.max(0, carX - STEP);                        // clamp lower bound
+  if (e.key === "ArrowRight") carX = Math.min(canvas.width - CAR_W, carX + STEP);     // clamp upper bound
+});
+
+function loop() {
+  ctx.fillStyle = "#333";                         // road color
+  ctx.fillRect(0, 0, canvas.width, canvas.height); // full-buffer overwrite = clear
+
+  ctx.fillStyle = "red";                          // player entity
+  ctx.fillRect(carX, carY, CAR_W, CAR_H);         // single filled rectangle
+
+  requestAnimationFrame(loop);                    // schedule next frame at display refresh rate
+}
+loop();                                           // start render loop
+</script>
+</body>
+</html>   
