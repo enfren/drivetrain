@@ -18,3 +18,4 @@ Each stage isolates one core concept.
 ## Run
 
 Open `index.html` in any modern browser. No build step.
+
