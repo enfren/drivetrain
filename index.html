@@ -1,49 +1,252 @@
-<!DOCTYPE html>
+<!doctype html>
 <html>
-<head>
-<meta charset="utf-8">
-<title>drivetrain</title>
-<style>
-  body { margin: 0; display: grid; place-items: center; background: #111; }
-  canvas { width: 90vw; height: 95vh; }
-</style>
-</head>
-<body>
-<!-- single canvas element; all rendering targets this bitmap buffer -->
-<canvas id="game"></canvas>
-<script>
-const canvas = document.getElementById("game");  // grab element once, no re-query
-const ctx = canvas.getContext("2d");              // 2D raster context, idempotent
+  <head>
+    <meta charset="utf-8" />
+    <title>drivetrain</title>
+    <style>
+      body {
+        margin: 0;
+        display: grid;
+        place-items: center;
+        background: #111;
+      }
+      canvas {
+        width: 90vw;
+        height: 95vh;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- single canvas element; all rendering targets this bitmap buffer -->
+    <canvas id="game"></canvas>
+    <script>
+      const canvas = document.getElementById("game"); // grab element once, no re-query
+      const ctx = canvas.getContext("2d"); // 2D raster context, idempotent
 
-const CAR_W = 40, CAR_H = 60, STEP = 5;          // named constants, not magic numbers
+      const CAR_W = 24,
+        CAR_H = 60,
+        STEP = 5; // car: 6ft wide, 15ft long
+      const ROAD_RATIO = 0.25; // road width as fraction of canvas
+      const SIDEWALK_W = 16; // 4ft residential standard
+      const EDGE_LINE_W = 4; // white edge line width
+      const ROAD_PAD = 10; // padding from road edge to car
+      const ROAD_SPEED = 150; // px/s; 25 mph at 1px ≈ 3in
+      const DASH_H = 40,
+        GAP_H = 120,
+        DASH_W = 5; // MUTCD: 10ft dash, 30ft gap
+      const PERIOD = DASH_H + GAP_H; // 160px = 40ft center line period
+      const JOINT_SPACING = 40; // 10ft sidewalk slab
+      const JOINT_W = 2; // joint line thickness
+      const HOUSE_W = 100,
+        HOUSE_H = 80; // 25ft depth × 20ft frontage (horizontal)
+      const HOUSE_GAP = 80; // 20ft backyard between houses
+      const HOUSE_UNIT = HOUSE_H + HOUSE_GAP; // 160px per house+backyard
+      const HOUSES_PER_BLOCK = 5; // houses per repeating block
+      const BLOCK_LENGTH = HOUSES_PER_BLOCK * HOUSE_UNIT; // 800px = one full loop
+      const TREE_R = 7; // tree canopy radius
+      const BUSH_R = 5; // bush radius
+      const FENCE_COLOR = "#6a5a4a"; // weathered wood, 1px horizontal line
+      const BUSH_COLOR = "#2a5a2a"; // dark green shrub
+      const HOUSE_COLORS = [
+        "#8b5e3c",
+        "#5c7a4a",
+        "#7a6b5a",
+        "#4a6b7a",
+        "#7a4a5c",
+      ]; // 5 distinct
 
-let carX, carY;                                   // mutable state, initialized in resize()
+      let carX, carY, roadOffset, jointOffset, houseOffset; // mutable state
+      let lastTime = 0; // previous frame timestamp (ms)
 
-function resize() {
-  canvas.width  = canvas.clientWidth;             // bitmap tracks CSS layout, 1:1 pixel
-  canvas.height = canvas.clientHeight;
-  carX = (canvas.width - CAR_W) / 2;              // re-center horizontally on resize
-  carY = canvas.height - 100;                     // anchor 100px from bottom edge
-}
+      function roadLeft() {
+        return (canvas.width * (1 - ROAD_RATIO)) / 2;
+      }
+      function roadRight() {
+        return (canvas.width * (1 + ROAD_RATIO)) / 2;
+      }
 
-resize();                                         // call once before first frame
-window.addEventListener("resize", resize);        // re-sync bitmap on viewport change
+      function resize() {
+        canvas.width = canvas.clientWidth; // bitmap tracks CSS layout, 1:1 pixel
+        canvas.height = canvas.clientHeight;
+        carX = roadRight() - CAR_W - ROAD_PAD; // start on right side of road
+        carY = canvas.height - 100; // anchor 100px from bottom edge
+      }
 
-document.addEventListener("keydown", e => {       // discrete keypress, no held-key tracking
-  if (e.key === "ArrowLeft")  carX = Math.max(0, carX - STEP);                        // clamp lower bound
-  if (e.key === "ArrowRight") carX = Math.min(canvas.width - CAR_W, carX + STEP);     // clamp upper bound
-});
+      resize(); // call once before first frame
+      window.addEventListener("resize", resize); // re-sync bitmap on viewport change
 
-function loop() {
-  ctx.fillStyle = "#333";                         // road color
-  ctx.fillRect(0, 0, canvas.width, canvas.height); // full-buffer overwrite = clear
+      // held-key model: track pressed keys in a Set, apply per-frame in the loop
+      const keys = new Set(); // O(1) add/delete/has
 
-  ctx.fillStyle = "red";                          // player entity
-  ctx.fillRect(carX, carY, CAR_W, CAR_H);         // single filled rectangle
+      document.addEventListener("keydown", (e) => keys.add(e.key)); // record press
+      document.addEventListener("keyup", (e) => keys.delete(e.key)); // record release
 
-  requestAnimationFrame(loop);                    // schedule next frame at display refresh rate
-}
-loop();                                           // start render loop
-</script>
-</body>
-</html>   
+      roadOffset = 0; // center line scroll (wraps at 160)
+      jointOffset = 0; // joint scroll (wraps at 40)
+      houseOffset = 0; // house scroll (wraps at 800)
+
+      function loop(now) {
+        // delta time: ms → seconds; frame-rate independent
+        const dt = (now - lastTime) / 1000;
+        lastTime = now;
+
+        // input: lateral movement
+        if (keys.has("ArrowLeft")) carX -= STEP;
+        if (keys.has("ArrowRight")) carX += STEP;
+        const cl = roadLeft() + EDGE_LINE_W + ROAD_PAD;
+        const cr = roadRight() - EDGE_LINE_W - CAR_W - ROAD_PAD;
+        carX = Math.max(cl, Math.min(cr, carX));
+
+        // scroll: independent offsets, each wraps at its own period
+        roadOffset = (roadOffset + ROAD_SPEED * dt) % PERIOD; // 160
+        jointOffset = (jointOffset + ROAD_SPEED * dt) % JOINT_SPACING; // 40
+        houseOffset = (houseOffset + ROAD_SPEED * dt) % BLOCK_LENGTH; // 800
+
+        // render
+        // 1. grass (off-road, outermost layer)
+        ctx.fillStyle = "#1a2e1a";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // 2. sidewalks (4ft = 16px, residential standard)
+        const lsx = roadLeft() - SIDEWALK_W - EDGE_LINE_W;
+        const rsx = roadRight() + EDGE_LINE_W;
+        ctx.fillStyle = "#8a8a8a";
+        ctx.fillRect(lsx, 0, SIDEWALK_W, canvas.height);
+        ctx.fillRect(rsx, 0, SIDEWALK_W, canvas.height);
+
+        // 3. sidewalk joints (10ft slabs, independent scroll)
+        ctx.fillStyle = "#555";
+        for (
+          let y = -JOINT_SPACING + jointOffset;
+          y < canvas.height;
+          y += JOINT_SPACING
+        ) {
+          ctx.fillRect(lsx, y, SIDEWALK_W, JOINT_W);
+          ctx.fillRect(rsx, y, SIDEWALK_W, JOINT_W);
+        }
+
+        // 4. properties: horizontal fences, houses, trees, bushes
+        const hxR = (rsx + SIDEWALK_W + canvas.width) / 2 - HOUSE_W / 2;
+        const hxL = lsx / 2 - HOUSE_W / 2;
+        const lotTop = -HOUSE_GAP / 2; // offset from house y to lot top
+        const lotBot = HOUSE_H + HOUSE_GAP / 2; // offset from house y to lot bottom
+        // grass region x-bounds for fence lines
+        const leftGrassX1 = 0,
+          leftGrassX2 = lsx; // left grass
+        const rightGrassX1 = rsx + SIDEWALK_W,
+          rightGrassX2 = canvas.width; // right grass
+
+        for (
+          let y = -BLOCK_LENGTH + houseOffset;
+          y < canvas.height + BLOCK_LENGTH;
+          y += HOUSE_UNIT
+        ) {
+          const relY =
+            (((y - houseOffset) % BLOCK_LENGTH) + BLOCK_LENGTH) % BLOCK_LENGTH;
+          const idx = Math.floor(relY / HOUSE_UNIT) % HOUSES_PER_BLOCK;
+          const col = HOUSE_COLORS[idx];
+
+          // --- horizontal fence lines (property boundaries) ---
+          // top fence: backyard fence of previous lot / streetside fence of this lot
+          ctx.fillStyle = FENCE_COLOR;
+          ctx.fillRect(leftGrassX1, y + lotTop, leftGrassX2 - leftGrassX1, 1);
+          ctx.fillRect(
+            rightGrassX1,
+            y + lotTop,
+            rightGrassX2 - rightGrassX1,
+            1,
+          );
+          // bottom fence: backyard fence of this lot / streetside fence of next lot
+          ctx.fillRect(leftGrassX1, y + lotBot, leftGrassX2 - leftGrassX1, 1);
+          ctx.fillRect(
+            rightGrassX1,
+            y + lotBot,
+            rightGrassX2 - rightGrassX1,
+            1,
+          );
+
+          // --- right side property ---
+          // house
+          ctx.fillStyle = col;
+          ctx.fillRect(hxR, y, HOUSE_W, HOUSE_H);
+
+          // streetside tree (facing road, left of house)
+          ctx.fillStyle = "#2d5a2d";
+          ctx.beginPath();
+          ctx.arc(hxR - 15, y + HOUSE_H / 2, TREE_R, 0, Math.PI * 2);
+          ctx.fill();
+
+          // backyard tree (non-streetside, right of house)
+          ctx.fillStyle = "#2d5a2d";
+          ctx.beginPath();
+          ctx.arc(hxR + HOUSE_W + 15, y + HOUSE_H / 2, TREE_R, 0, Math.PI * 2);
+          ctx.fill();
+
+          // front bush (top of lot, in front yard)
+          ctx.fillStyle = BUSH_COLOR;
+          ctx.beginPath();
+          ctx.arc(hxR + HOUSE_W / 2, y + lotTop + 15, BUSH_R, 0, Math.PI * 2);
+          ctx.fill();
+
+          // back bush (bottom of lot, in back yard)
+          ctx.fillStyle = BUSH_COLOR;
+          ctx.beginPath();
+          ctx.arc(hxR + HOUSE_W / 2, y + lotBot - 15, BUSH_R, 0, Math.PI * 2);
+          ctx.fill();
+
+          // --- left side property ---
+          // house
+          ctx.fillStyle = col;
+          ctx.fillRect(hxL, y, HOUSE_W, HOUSE_H);
+
+          // streetside tree (facing road, right of house)
+          ctx.fillStyle = "#2d5a2d";
+          ctx.beginPath();
+          ctx.arc(hxL + HOUSE_W + 15, y + HOUSE_H / 2, TREE_R, 0, Math.PI * 2);
+          ctx.fill();
+
+          // backyard tree (non-streetside, left of house)
+          ctx.fillStyle = "#2d5a2d";
+          ctx.beginPath();
+          ctx.arc(hxL - 15, y + HOUSE_H / 2, TREE_R, 0, Math.PI * 2);
+          ctx.fill();
+
+          // front bush
+          ctx.fillStyle = BUSH_COLOR;
+          ctx.beginPath();
+          ctx.arc(hxL + HOUSE_W / 2, y + lotTop + 15, BUSH_R, 0, Math.PI * 2);
+          ctx.fill();
+
+          // back bush
+          ctx.fillStyle = BUSH_COLOR;
+          ctx.beginPath();
+          ctx.arc(hxL + HOUSE_W / 2, y + lotBot - 15, BUSH_R, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // 5. white solid edge lines
+        ctx.fillStyle = "#ddd";
+        ctx.fillRect(roadLeft() - EDGE_LINE_W, 0, EDGE_LINE_W, canvas.height);
+        ctx.fillRect(roadRight(), 0, EDGE_LINE_W, canvas.height);
+
+        // 6. road surface
+        ctx.fillStyle = "#555";
+        ctx.fillRect(roadLeft(), 0, roadRight() - roadLeft(), canvas.height);
+
+        // 7. center dashed yellow line
+        ctx.fillStyle = "#e6c619";
+        const cx = canvas.width / 2;
+        for (let y = -PERIOD + roadOffset; y < canvas.height; y += PERIOD) {
+          ctx.fillRect(cx - DASH_W / 2, y, DASH_W, DASH_H);
+        }
+
+        // 8. player
+        ctx.fillStyle = "red";
+        ctx.fillRect(carX, carY, CAR_W, CAR_H);
+
+        requestAnimationFrame(loop);
+      }
+      requestAnimationFrame(loop);
+    </script>
+  </body>
+</html>
